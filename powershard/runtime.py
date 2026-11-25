@@ -386,9 +386,16 @@ class Session:
             if _ACTIVE is self:
                 _ACTIVE = None
 
+    def _keep_resident(self):
+        # qwen parks unless it was told to keep; cpu_shards must still release the GPU.
+        policy = (self.role_options or {}).get("idle_policy")
+        if self.role == "qwen":return policy == "keep"
+        return policy == "keep" or not self.config.release_after_sampling
+
     def deactivate(self):
         if self.draining:return # cleanup must not kill a retained, draining RPC
         if self.retains_weights and self.running:
+            if self._keep_resident():return
             self.idle()
         else:
             self.close()
@@ -413,7 +420,7 @@ class Session:
         if self.draining:return
         if self.running:self.control("end_run")
         if not self.retains_weights:self.close()
-        else:self.idle()
+        elif not self._keep_resident():self.idle()
 
     def flush_history(self):
         """One CPU-only write at a phase boundary; don't close RAM owners to get logs."""
