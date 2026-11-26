@@ -97,10 +97,15 @@ def ulysses_sequence_to_heads(out, total, heads, group=None):
 
 def rope_split_half(q, table):
     # q:[S,H,D], table:[1,S,1,R/2,2,2], родная partial RoPE H3.
+    # The 2x2 rotation is applied elementwise: same math as stacking the halves and
+    # running a broadcasted matmul, but without the stack/matmul/cat traffic.
     half = table.shape[-3]
-    pair = torch.stack((q[..., :half], q[..., half:2*half]), -1).float()
-    rotated = torch.matmul(table[0].float(), pair.unsqueeze(-1)).squeeze(-1)
-    return torch.cat((rotated[..., 0], rotated[..., 1], q[..., 2*half:].float()), -1).to(q.dtype)
+    t = table[0].float()
+    x0 = q[..., :half].float()
+    x1 = q[..., half:2*half].float()
+    r0 = t[..., 0, 0] * x0 + t[..., 0, 1] * x1
+    r1 = t[..., 1, 0] * x0 + t[..., 1, 1] * x1
+    return torch.cat((r0, r1, q[..., 2*half:].float()), -1).to(q.dtype)
 
 
 def attention_forward(self, x, rope_freqs=None, transformer_options=None):
