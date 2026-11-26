@@ -12,6 +12,21 @@
 - Fixed FP16 overflow in MiniMax H3 with packed weights. FP16 Safe keeps values in FP32 until scaling. The [reporter](https://github.com/Anvilstation/ComfyUI-PowerShard/issues/1#issuecomment-7037182371) confirmed correct video output on V100 at 320×320, 22 frames and 8 steps.
 - Fixed a crash when processing H3 MLPs in chunks with packed weights.
 
+## Unreleased / Не выпущено
+
+### Русский
+
+- int8-линейные слои H3-TE выполняют один GEMM на слой вместо 256 строковых чанков: кодирование 8.33 → 0.91 c на 4×V100.
+- int8-веса H3-Image DiT считаются в масштабированном FP16 GEMM, поворот convrot перенесён на активации: 1024², 6 шагов — 18.3 → 10.2 c.
+- `/dsh/keep` и освобождение моделей по ролям: резидентные TE/DiT/VAE не выгружаются между запросами.
+
+### English
+
+- int8 H3-TE linears run one GEMM per layer instead of 256-row chunks: encode 8.33 → 0.91 s on 4×V100.
+- H3-Image DiT int8 weights run a scaled FP16 GEMM with the convrot rotation moved to the activations: 1024², 6 steps — 18.3 → 10.2 s.
+- `/dsh/keep` plus per-role release keeps resident TE/DiT/VAE in memory between prompts.
+
+
 ## 0.6.0
 
 ### Русский
