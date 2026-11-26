@@ -235,7 +235,21 @@ class QuantLinear(nn.Module):
                 out = None
         if out is None and safe:
             from .fp16_safe import safe_linear
-            out = safe_linear(rows, qt.dequantize().to(dtype), bias, None)
+            params = getattr(qt, "_params", None)
+            qdata = getattr(qt, "_qdata", None)
+            group = int(getattr(params, "convrot_groupsize", 0) or 0) if params is not None else 0
+            if (getattr(params, "convrot", False) and qdata is not None and group
+                    and rows.shape[-1] % group == 0):
+                from comfy_kitchen.backends.eager.quantization import dequantize_int8_simple
+                _w = dequantize_int8_simple(qdata, params.scale).to(torch.float16)
+                _rows = _ps_rot_act(rows, group)
+                bound = self._ps_bound16
+                if bound is None:
+                    bound = _w.float().abs().sum(dim=1).amax().reshape(1, 1)
+                    self._ps_bound16 = bound
+                out = safe_linear(_rows, _w, bias, (1.0, bound))
+            else:
+                out = safe_linear(rows, qt.dequantize().to(dtype), bias, None)
         elif out is None and dtype == torch.float32:
             from .fp16_safe import safe_linear
             _rows, _w = rows, None
