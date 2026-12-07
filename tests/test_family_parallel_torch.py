@@ -40,6 +40,23 @@ def test_pika_trained_schedule():
     torch.testing.assert_close(PowerShardPikaSigmas().schedule()[0], expected)
 
 
+def test_native_buffer_mapping_uses_checkpoint_key_after_prefix_rewrite():
+    from powershard.image_backend import map_parameters
+
+    network = torch.nn.Module()
+    network.rope = torch.nn.Module()
+    network.rope.register_buffer("inv_freq", torch.empty(16))
+    network.register_buffer("adaln_t_table", torch.empty(257, 12))
+    network.register_buffer("computed", torch.tensor(4), persistent=False)
+    source = {"adaln_t_table": torch.empty(257, 12, device="meta"),
+              "rope.inv_freq": torch.empty(16, device="meta")}
+    identities = {id(v): "model.diffusion_model." + k for k, v in source.items()}
+    model = SimpleNamespace(diffusion_model=network, load_model_weights=lambda sd, prefix: network.load_state_dict(sd))
+    assert map_parameters(model, source, identities) == {k: identities[id(v)] for k, v in source.items()}
+    assert network.rope.inv_freq.is_meta and network.adaln_t_table.is_meta
+    assert network.computed.item() == 4
+
+
 def _sequence_worker(rank, store):
     import torch.distributed as dist
     dist.init_process_group("gloo", rank=rank, world_size=2, init_method=Path(store).as_uri())

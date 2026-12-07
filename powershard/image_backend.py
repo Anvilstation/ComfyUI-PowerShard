@@ -102,6 +102,11 @@ def map_parameters(model, sd, identities):
                     source = state_dict.get(prefix + leaf)
                     if source is not None and id(source) in identities:
                         seen[(_name + "." if _name else "") + leaf] = identities[id(source)]
+                        # H3 constructs its AdaLN table and RoPE buffer on CPU, even
+                        # for a meta model. The real values are read later by each
+                        # worker. Native load_state_dict cannot copy meta into CPU.
+                        if kind == "_buffers" and source.is_meta and not value.is_meta:
+                            module_._buffers[leaf] = torch.empty_like(value, device="meta")
         handles.append(module.register_load_state_dict_pre_hook(hook))
     try:
         model.load_model_weights(dict(sd), "")
