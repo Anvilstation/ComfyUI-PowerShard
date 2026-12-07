@@ -1,5 +1,17 @@
 # Changelog / История изменений
 
+## 0.6.1
+
+### Русский
+
+- Исправлено переполнение FP16 в MiniMax H3 с упакованными весами. В режиме FP16 Safe значения остаются в FP32 до защитного масштабирования. Автор [issue #1](https://github.com/Anvilstation/ComfyUI-PowerShard/issues/1#issuecomment-7037182371) подтвердил корректное видео на V100 при 320×320, 22 кадрах и 8 шагах.
+- Исправлено падение при обработке H3 MLP по частям с упакованными весами.
+
+### English
+
+- Fixed FP16 overflow in MiniMax H3 with packed weights. FP16 Safe keeps values in FP32 until scaling. The [reporter](https://github.com/Anvilstation/ComfyUI-PowerShard/issues/1#issuecomment-7037182371) confirmed correct video output on V100 at 320×320, 22 frames and 8 steps.
+- Fixed a crash when processing H3 MLPs in chunks with packed weights.
+
 ## 0.6.0
 
 ### Русский
