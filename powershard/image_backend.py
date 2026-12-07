@@ -392,7 +392,10 @@ class ImageBackend:
                     if remote_id is None:
                         raise RuntimeError("Image worker: нет _powershard_remote_id (host и workers разных версий)")
                     result = self.root("method", tuple(self._cast(args)), method_kw)
-                    result = self._keep_large(result, remote_id)
+                    # These native conditioning objects participate in host-side batching.
+                    # A worker-local reference cannot implement CONDRegular's tensor operations.
+                    if self.family not in ("Flux3", "MiniMaxH3Image"):
+                        result = self._keep_large(result, remote_id)
                 else:
                     raise ValueError(f"Image worker: неизвестная команда {command}")
                 assert_sharded(self.root, self.config.cpu_offload if self.device.type == "cuda" else None)

@@ -298,6 +298,34 @@ def _capture_moss_tokens(model, ctx):
 
 
 # ------------------------------------------------------------------ установка
+def flux3_block(original, ctx, x, spans, pe, transformer_options=None):
+    # FLUX.3 orders rows as target, references, text. Each span owns a modulation.
+    end = spans[0][1]
+    lay = ctx.layout([(end, True), (x.shape[1] - end, False)])
+    if lay is None:
+        return original(x, spans, pe, transformer_options or {})
+    local = original(localize(x, lay, 1), lay.remap_ranges(spans), localize(pe, lay, 1),
+                     _options(transformer_options, lay, ctx.stats))
+    return assemble_full(local, lay, 1)
+
+
+def h3_image_block(original, ctx, x, t_emb, mod_segments, rope_freqs, transformer_options=None, attention=None):
+    options = transformer_options or {}
+    if attention is not None:
+        raise ValueError("MiniMax H3 Image sequence parallel requires native dense attention")
+    # H3 Image puts the target after all text and reference rows. The model
+    # constructs the packed layout on each worker from the conditioning payload.
+    start, end, kind = options["minimax_h3_layout"].segments[-1]
+    if kind != "video" or end != x.shape[0]:
+        raise ValueError("Unrecognized MiniMax H3 Image target layout")
+    lay = ctx.layout([(start, False), (end - start, True)])
+    if lay is None:
+        return original(x, t_emb, mod_segments, rope_freqs, transformer_options=options)
+    local = original(localize(x, lay, 0), t_emb, lay.remap_ranges(mod_segments), localize(rope_freqs, lay, 1),
+                     transformer_options=_options(options, lay, ctx.stats))
+    return assemble_full(local, lay, 0)
+
+
 def install_sequence_parallel(model, ctx):
     """Найти известные блоки в модели и подменить их forward. Возвращает список семейств."""
     families = []
@@ -315,7 +343,17 @@ def install_sequence_parallel(model, ctx):
         pass
     name = type(model).__name__
     module = type(model).__module__
-    if name == "QwenImageTransformer2DModel" and module.endswith("qwen_image.model"):
+    if name == "Flux3" and module.endswith("flux3.model"):
+        # Text/reference preparation calls its early blocks for their in-place effect.
+        # Shard the image path and joint blocks, whose return values the model uses.
+        for block in [*model.content_mode_blocks["image"], *model.single_blocks]:
+            _patch(block, flux3_block, ctx)
+        families.append("flux3")
+    elif name == "MiniMaxH3ImageModel" and module.endswith("minimax.model"):
+        for block in model.blocks:
+            _patch(block, h3_image_block, ctx)
+        families.append("minimax_h3_image")
+    elif name == "QwenImageTransformer2DModel" and module.endswith("qwen_image.model"):
         for block in model.transformer_blocks:
             _patch(block, qwen_block, ctx)
         families.append("qwen_image")
@@ -373,7 +411,7 @@ def image_tokens_estimate(x, families=()):
     spatial = 1
     for s in x.shape[2:]:
         spatial *= int(s)
-    return spatial if "moss_image" in families else spatial // 4  # MOSS: патч 1, остальные DiT: 2x2
+    return spatial if "moss_image" in families or "flux3" in families else spatial // 4
 
 
 def run_parallel(call, ctx, requested, x, args, kwargs):
