@@ -35,6 +35,9 @@ def _native_worker(rank, comfy_path, rendezvous):
         ]
         with torch.no_grad():
             for model, family, x, timestep, cond in cases:
+                # The worker freezes parameters before FSDP wrapping. Native H3
+                # checks the norm weights as well as Q/K for in-place RoPE.
+                model.eval().requires_grad_(False)
                 for param in model.parameters():
                     param.normal_(0, .04)
                 for buf in model.buffers():
