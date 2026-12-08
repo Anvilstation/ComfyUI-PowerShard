@@ -87,7 +87,9 @@ def test_vae_tiles_match_native(request, monkeypatch, workers, encode):
         temporal_downsample_factor = 4
 
         def encode(self, x):
-            return torch.nn.functional.avg_pool3d(x[:, :, ::4], (1, 8, 8)) + x.mean() * .1
+            pooled = torch.nn.functional.avg_pool3d(x[:, :, ::4], (1, 8, 8)) + x.mean() * .1
+            # A causal pass can emit a padded tail; the native tiler crops it.
+            return torch.cat((pooled, pooled[:, :, -1:]), dim=2)
 
         def decode_output_shape(self, shape):
             b, c, t, h, w = shape
@@ -99,7 +101,7 @@ def test_vae_tiles_match_native(request, monkeypatch, workers, encode):
 
     model = TinyCodec()
     torch.manual_seed(81)
-    data = torch.randn(1, 3, 5, 120, 176) if encode else torch.randn(1, 3, 2, 15, 22)
+    data = torch.randn(1, 3, 6, 120, 176) if encode else torch.randn(1, 3, 2, 15, 22)
     tile_px, overlap_px = 64, 16
     reference = tiled_vae(data, model, (tile_px, tile_px), (overlap_px, overlap_px), encode=encode)
     scale = 1 if encode else 8

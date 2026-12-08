@@ -43,6 +43,8 @@ def blend_tiles(data, tiles, runners, encode, overlap_out, progress):
     """Keep at most one result per device, accumulating in native raster order."""
     import torch
     h, w = data.shape[-2:]
+    frames = data.shape[-3]
+    target_frames = (frames + 3) // 4 if encode else 4 * frames - 3
     out_h, out_w = ((h + 7) // 8, (w + 7) // 8) if encode else (h * 8, w * 8)
     dest = count = None
     with ThreadPoolExecutor(max_workers=len(runners)) as pool:
@@ -54,7 +56,7 @@ def blend_tiles(data, tiles, runners, encode, overlap_out, progress):
                 jobs.append((bounds, pool.submit(run, data[..., y:yy, x:xx])))
             for bounds, future in jobs:
                 y, yy, x, xx = bounds
-                tile = future.result().to(device="cpu", dtype=torch.float32)
+                tile = future.result()[..., :target_frames, :, :].to(device="cpu", dtype=torch.float32)
                 if len(tiles) == 1:
                     progress(1)
                     return tile[..., :out_h, :out_w]
