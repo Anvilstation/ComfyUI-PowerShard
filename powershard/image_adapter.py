@@ -338,9 +338,24 @@ def load_image(path, config, parallel="auto", weights=None, loras=(), report_dir
     caps = [tuple(d.get("capability") or (7, 0)) for d in selected]
     model, model_config, sd, _, header, prefix = build_native(path, torch.float16, torch.float16)
     storage, compute = decide_dtypes(model_config.supported_inference_dtypes, w.weight_dtype, caps)
+    if type(model).__name__ == "Flux3" and w.weight_format != "dequantize":
+        raise ValueError("FLUX.3 Klein uses fused MLP projections. Select weight_format=dequantize for this loader.")
+    if type(model).__name__ == "MiniMaxH3Image":
+        # H3 Image has FP32 patch projection and PDD heads. The generic FSDP
+        # loader uses one storage dtype per group, so keep those islands exact.
+        if w.weight_dtype not in ("auto", "fp32") or w.weight_format != "dequantize":
+            raise ValueError("MiniMax H3 Image needs weight_dtype=auto/fp32 and weight_format=dequantize")
+        storage = compute = "fp32"
     model_config.set_inference_dtype(DTYPES[storage], None if compute == storage else DTYPES[compute])
     parameters = sum(p.numel() for p in model.diffusion_model.parameters())
     meta_network = model.diffusion_model
+    if model_config.unet_config.get("image_model") == "seedvr2":
+        # SeedVR2Conditioning reads these two small embeddings on the host before
+        # the sampler starts. The rest of the checkpoint belongs to the workers.
+        from safetensors import safe_open
+        with safe_open(str(path), framework="pt", device="cpu") as source:
+            for name in ("positive_conditioning", "negative_conditioning"):
+                setattr(meta_network, name, source.get_tensor(prefix + name))
     model.__class__ = remote_class(type(model))
     model.diffusion_model = ImageProxy(None, meta_network, DTYPES[compute])
     model.eval().requires_grad_(False)

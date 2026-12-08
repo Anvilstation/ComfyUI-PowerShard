@@ -1,7 +1,7 @@
 """Ноды image-моделей (SDXL, Flux, Flux.2, Z-Image, Qwen-Image, MOSS-Image, ...). Lazy imports: без torch."""
 CATEGORY = "PowerShard/Image"
 PARALLEL = ["auto", "sequence", "batch", "replicate"]
-PARALLEL_TIP = ("Как делить вычисление между GPU. sequence — токены картинки по GPU (Flux / Flux.2 / Chroma, "
+PARALLEL_TIP = ("Как делить вычисление между GPU. sequence — токены картинки по GPU (Flux / Flux.2 / Flux.3 Klein / MiniMax H3 Image / Chroma, "
                 "Qwen-Image, Z-Image / Lumina 2, MOSS-Image): быстрее всего при batch 1. batch — строки batch "
                 "(cond/uncond, batch_size) по GPU: любая модель, в т.ч. SDXL. replicate — все GPU считают одно и то же, "
                 "делятся только веса. auto — sequence, если семейство поддерживает, иначе batch.")

@@ -102,6 +102,11 @@ def map_parameters(model, sd, identities):
                     source = state_dict.get(prefix + leaf)
                     if source is not None and id(source) in identities:
                         seen[(_name + "." if _name else "") + leaf] = identities[id(source)]
+                        # H3 constructs its AdaLN table and RoPE buffer on CPU, even
+                        # for a meta model. The real values are read later by each
+                        # worker. Native load_state_dict cannot copy meta into CPU.
+                        if kind == "_buffers" and source.is_meta and not value.is_meta:
+                            module_._buffers[leaf] = torch.empty_like(value, device="meta")
         handles.append(module.register_load_state_dict_pre_hook(hook))
     try:
         model.load_model_weights(dict(sd), "")
@@ -392,7 +397,10 @@ class ImageBackend:
                     if remote_id is None:
                         raise RuntimeError("Image worker: нет _powershard_remote_id (host и workers разных версий)")
                     result = self.root("method", tuple(self._cast(args)), method_kw)
-                    result = self._keep_large(result, remote_id)
+                    # These native conditioning objects participate in host-side batching.
+                    # A worker-local reference cannot implement CONDRegular's tensor operations.
+                    if self.family not in ("Flux3", "MiniMaxH3Image"):
+                        result = self._keep_large(result, remote_id)
                 else:
                     raise ValueError(f"Image worker: неизвестная команда {command}")
                 assert_sharded(self.root, self.config.cpu_offload if self.device.type == "cuda" else None)

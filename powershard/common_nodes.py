@@ -98,7 +98,7 @@ TEXT_ENCODERS = {"wan_umt5": "wan", "ltx_gemma": "ltxv", "flux": "flux", "flux2"
                  "chroma": "chroma", "qwen_image": "qwen_image", "z_image": "lumina2", "lumina2": "lumina2",
                  "moss_image": "moss_image", "fibo2": "fibo2", "hidream": "hidream", "sd3": "sd3",
                  "sdxl": "stable_diffusion", "sd15": "stable_diffusion", "hunyuan_image": "hunyuan_image",
-                 "krea2": "krea2"}
+                 "krea2": "krea2", "minimax": "minimax"}
 
 
 class PowerShardTextEncoder:
@@ -247,8 +247,10 @@ class PowerShardInfo:
 
 
 from .image_nodes import IMAGE_NODE_CLASS_MAPPINGS, IMAGE_NODE_DISPLAY_NAME_MAPPINGS  # noqa: E402
+from .model_family_nodes import FAMILY_NAMES, FAMILY_NODES
 
 COMMON_NODE_CLASS_MAPPINGS = {
+    **FAMILY_NODES,
     "PowerShardWeights": PowerShardWeights,
     "PowerShardLoRA": PowerShardLoRA,
     "PowerShardTextEncoder": PowerShardTextEncoder,
@@ -256,6 +258,7 @@ COMMON_NODE_CLASS_MAPPINGS = {
     **IMAGE_NODE_CLASS_MAPPINGS,
 }
 COMMON_NODE_DISPLAY_NAME_MAPPINGS = {
+    **FAMILY_NAMES,
     "PowerShardWeights": "PowerShard: формат весов / вычисление",
     "PowerShardLoRA": "PowerShard: LoRA (Wan / LTX / H3 / image)",
     "PowerShardTextEncoder": "PowerShard: Text Encoder (Wan / LTX / Flux / Qwen / Z-Image / MOSS ...)",

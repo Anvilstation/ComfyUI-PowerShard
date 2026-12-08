@@ -1,0 +1,49 @@
+name: Model family CPU contracts
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/image-model-integrations]
+  pull_request:
+    paths:
+      - 'powershard/image_*.py'
+      - 'powershard/*family*.py'
+      - 'powershard/native_head_attention.py'
+      - 'powershard/seedvr_*.py'
+      - 'example_workflows/families/**'
+      - 'tests/test_family_*.py'
+      - '.github/workflows/model-families.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: model-families-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Comfy-Org/ComfyUI
+          ref: d26f67f3b9b4dc05fab19ad385b17d2c2886303c
+          path: upstream-comfy
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Install CPU dependencies
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.12.0+cpu' torchvision
+          python -m pip install -r upstream-comfy/requirements.txt -r requirements-test.txt
+      - name: Compare sharded and native outputs and verify workflow wiring
+        run: python -m pytest -q -ra tests/test_family_parallel_torch.py tests/test_family_comfy_contract.py tests/test_family_workflows.py tests/test_family_restoration.py --comfy upstream-comfy
