@@ -349,6 +349,13 @@ def load_image(path, config, parallel="auto", weights=None, loras=(), report_dir
     model_config.set_inference_dtype(DTYPES[storage], None if compute == storage else DTYPES[compute])
     parameters = sum(p.numel() for p in model.diffusion_model.parameters())
     meta_network = model.diffusion_model
+    if model_config.unet_config.get("image_model") == "seedvr2":
+        # SeedVR2Conditioning reads these two small embeddings on the host before
+        # the sampler starts. The rest of the checkpoint belongs to the workers.
+        from safetensors import safe_open
+        with safe_open(str(path), framework="pt", device="cpu") as source:
+            for name in ("positive_conditioning", "negative_conditioning"):
+                setattr(meta_network, name, source.get_tensor(prefix + name))
     model.__class__ = remote_class(type(model))
     model.diffusion_model = ImageProxy(None, meta_network, DTYPES[compute])
     model.eval().requires_grad_(False)

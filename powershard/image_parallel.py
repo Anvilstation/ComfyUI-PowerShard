@@ -349,6 +349,10 @@ def install_sequence_parallel(model, ctx):
         for block in [*model.content_mode_blocks["image"], *model.single_blocks]:
             _patch(block, flux3_block, ctx)
         families.append("flux3")
+    elif name == "NaDiT" and module.endswith("seedvr.model"):
+        from .seedvr_parallel import install_seedvr_windows
+        install_seedvr_windows(model, ctx)
+        families.append("seedvr2")
     elif name == "MiniMaxH3ImageModel" and module.endswith("minimax.model"):
         for block in model.blocks:
             _patch(block, h3_image_block, ctx)
@@ -420,6 +424,10 @@ def run_parallel(call, ctx, requested, x, args, kwargs):
     batch = int(x.shape[0]) if isinstance(x, torch.Tensor) and x.ndim else 1
     mode, reason = choose_mode(requested, ctx.supported, batch, world, image_tokens_estimate(x, ctx.families),
                                ctx.min_tokens)
+    if world > 1 and "seedvr2" in ctx.families and requested != "replicate":
+        # Native SeedVR2 reorders paired CFG branches within a batch. Keep the
+        # batch together even when the image fits a single attention window.
+        mode, reason = "sequence", "SeedVR2 packed windows / heads"
     ctx.stats = dict(mode=mode, reason=reason)
     if mode == "batch":
         sizes, start, count = _rows(batch, world, rank)

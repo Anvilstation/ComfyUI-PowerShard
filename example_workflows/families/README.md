@@ -1,4 +1,4 @@
-# FLUX.3 Klein and H3 workflows
+# FLUX.3 Klein, H3 and SeedVR2 workflows
 
 Open a JSON file in ComfyUI, select your installed weights and supply the input image or video shown in the graph. Use a ComfyUI build that contains the native nodes used in the example. The source graphs were compared with [ComfyUI d26f67f](https://github.com/Comfy-Org/ComfyUI/tree/d26f67f3b9b4dc05fab19ad385b17d2c2886303c).
 
@@ -8,9 +8,27 @@ Open a JSON file in ComfyUI, select your installed weights and supply the input 
 | MiniMax H3 Image | Text-to-image, reference editing and character swap | FSDP denoiser weights. Each rank computes its target-image rows with global attention over text, references and the target. The image model uses its own PDD sigma grid and image VAE. |
 | Pika H3 Flex | Text-to-video, first/last-frame conditioning and reference-to-video with audio | The H3 FSDP loader merges the matching Flex adapter into its shards and uses H3 sequence parallelism. The sigma node supplies the six trained intervals. |
 | Open-H3 Regenerate 2K | FL2VA refinement of an existing draft video | The native H3 model and refiner keep their LoRA, Sharp curves, latent upscaler and decoder. Dense attention splits heads over the selected GPUs within each step. |
+| Open-H3 Regenerate 2K IC | Ref2VA enhancement of an existing video, retaining the draft soundtrack | The draft feeds both the reference conditioning and the latent upscaler. PowerShard distributes the encoder weights and the dense attention heads. ComfyUI places the refiner weights and runs the H3 VAEs. |
+| SeedVR2 3B | Video restoration and image upscaling | The native DiT uses FSDP weights. Ranks process whole attention windows, or split heads for a small input. Each active GPU runs its own native VAE replica on different spatial tiles. |
 | pi-H3 1.5 | Standard VAE and DWD workflows, each with 2-step and 4-step adapter selection | The same dense head split runs inside the native video model. LakonLab handles the adapter, scheduler and final-step pixel prediction for DWD. |
 
 ### Setup and GPU selection
+
+#### AC922: SeedVR2 and Open-H3 IC
+
+Use the **PowerShard Config** node in each graph. The SeedVR2 graph exposes the selection inside its upscale subgraph. These IDs refer to the current process's CUDA-visible order. Noncontiguous IDs and GPU UUIDs also work.
+
+| GPUs | Example `gpu_ids` | Coverage |
+| --- | --- | --- |
+| 1 | `0` | Primary, single-device reference |
+| 2 | `0,1` | Primary |
+| 3 | `0,1,2` | Primary, uneven partitions |
+| 4 | `0,1,2,3` | Primary |
+| 6 | `0,1,2,3,4,5` | Additional six-card AC922 configuration |
+
+- **SeedVR2**. Open `seedvr2_3b_image.json` or `seedvr2_3b_video.json`. Put `seedvr2_3b_int8_convrot.safetensors` in `models/diffusion_models` and `seedvr2_ema_vae_fp16.safetensors` in `models/vae`. The native fixed conditioning comes from the DiT checkpoint. The VAE defaults to 512-pixel tiles with 64 pixels of overlap. Each tile retains the entire time axis and uses the native causal cache. The CPU blends overlapping results in FP32. Inputs with fewer tiles than selected GPUs use fewer VAE replicas. Tile size and overlap affect the result, so keep both fixed for GPU-count comparisons. [Comfy-Org weights](https://huggingface.co/Comfy-Org/SeedVR2)
+- **Open-H3 2K IC**. Open `open_h3_regenerate_2k_ic.json` and select the draft video. Install the IC nodes and the LynnReal fast H3 VAE loader used by this workflow. Select the Ref2VA base, H3 encoder and VAEs, the 3D latent upscaler and the three ComfyUI adapters (HyperFlow, LMS Sharp and IC). The default schedule is `up3`. The fast decoder's compiler is off by default. [Extension and file layout](https://github.com/slmonker/ComfyUI-OpenH3Regenerate2KIC) · [Converted IC adapter](https://huggingface.co/slmonker/Open-H3-Regenerate-2K-IC-ComfyUI)
+- **Проверка на AC922.** Используйте один короткий исходный ролик, одинаковый seed, разрешение и тайлы. Сравните результат при 1, 2, 3 и 4 GPU, затем при 6. Для SeedVR2 проверьте границы тайлов, число кадров и пики VRAM отдельно для VAE и денойзера. Для IC проверьте лица, размеры кадра и синхронность исходной звуковой дорожки. Время подготовки моделей учитывайте отдельно от генерации.
 
 - For image workflows, select a single-file ComfyUI diffusion checkpoint, the listed conditioning encoder and the matching VAE. Source checkpoints can be quantized. The image loaders use `dequantize` storage policy. MiniMax H3 Image keeps its FSDP groups in FP32 to preserve its high-precision projections and output heads. Connect **PowerShard Config** with CPU weight placement when the shards exceed aggregate VRAM. [Klein weights](https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy) · [H3 Image weights](https://huggingface.co/Comfy-Org/MiniMax-H3-Image)
 - For Pika, select the FL2VA base and adapter for text or first/last-frame generation. Select both Ref2VA files for multimodal reference generation. The original video and audio VAEs are separate. [Pika model and adapter files](https://huggingface.co/Pika-Labs/Pika-H3-Flex)

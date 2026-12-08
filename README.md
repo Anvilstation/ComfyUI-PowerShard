@@ -4,7 +4,7 @@
 
 [Русская версия](README_RU.md) · [Download latest release](https://github.com/Anvilstation/ComfyUI-PowerShard/releases/latest) · [Changelog](CHANGELOG.md) · [Release guide](docs/RELEASING.md)
 
-[FLUX.3 Image Klein, MiniMax H3 Image, Pika H3 Flex, Open-H3 Regenerate and pi-H3 workflows, model files and GPU setup](example_workflows/families/README.md)
+[SeedVR2, FLUX.3 Image Klein, MiniMax H3 Image, Pika H3 Flex, Open-H3 Regenerate (FL2VA and IC) and pi-H3 workflows, weights and AC922 GPU selection](example_workflows/families/README.md)
 
 > **Please read before installing**
 >

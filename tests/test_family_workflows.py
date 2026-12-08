@@ -30,7 +30,15 @@ def check_family_workflow(path):
                 assert incoming["link"] == edge
                 if nodes[target]["type"] in FAMILY_NODES:
                     assert incoming["type"] == kind
-        assert all(t in FAMILY_NODES for t in types if t.startswith("PowerShard"))
+        assert all(t in FAMILY_NODES or t == "PowerShardConfig" for t in types if t.startswith("PowerShard"))
+    if "seedvr2" in path.name:
+        assert {"PowerShardConfig", "PowerShardSeedVR2Model", "PowerShardSeedVR2VAE", "PowerShardSeedVR2Encode",
+                "PowerShardSeedVR2Decode", "SeedVR2Conditioning", "SeedVR2PostProcessing"} <= types
+        graph, = workflow["definitions"]["subgraphs"]
+        by_id = {node["id"]: node for node in graph["nodes"]}
+        consumers = [by_id[e["target_id"]]["type"] for e in graph["links"] if e["type"] == "POWERSHARD_CONFIG"]
+        assert sorted(consumers) == ["PowerShardSeedVR2Model", "PowerShardSeedVR2VAE"]
+        return
     assert "PowerShardFamilyEncoder" in types
     if "pika" in path.name:
         assert {"PowerShardPikaBase", "PowerShardPikaFlexLoader", "PowerShardPikaSigmas"} <= types
@@ -38,6 +46,17 @@ def check_family_workflow(path):
     elif "pi-H3" in path.name:
         assert {"Load LakonLab Adapter", "pi-Flow Scheduler", "PowerShardNativeH3Attention"} <= types
         assert ("DWD Decode" in types) == ("DWD" in path.name)
+    elif "2k_ic" in path.name:
+        assert {"OpenH3ICDraft", "OpenH3ICComposeLatent", "OpenH3ICSigmas", "MiniMaxH3ReferenceToVideo",
+                "PowerShardConfig", "PowerShardNativeH3Attention"} <= types
+        nodes = {n["id"]: n for n in workflow["nodes"]}
+        edges = {(nodes[a]["type"], nodes[b]["type"], nodes[b]["inputs"][j]["name"])
+                 for _, a, _, b, j, _ in workflow["links"]}
+        assert ("OpenH3ICDraft", "MiniMaxH3ReferenceToVideo", "ref_videos.ref_video_0") in edges
+        assert ("OpenH3ICDraft", "CreateVideo", "audio") in edges
+        assert ("PowerShardNativeH3Attention", "BasicGuider", "model") in edges
+        assert ("PowerShardConfig", "PowerShardFamilyEncoder", "config") in edges
+        assert ("PowerShardConfig", "PowerShardNativeH3Attention", "config") in edges
     elif "regenerate" in path.name:
         assert {"OpenH3RegenLora", "OpenH3RegenUpscale", "OpenH3RegenSigmas", "PowerShardNativeH3Attention"} <= types
     else:
@@ -48,7 +67,7 @@ def check_family_workflow(path):
 class FamilyWorkflows(unittest.TestCase):
     def test_graphs(self):
         workflows = sorted(WORKFLOWS.glob("*.json"))
-        self.assertEqual(len(workflows), 13)
+        self.assertEqual(len(workflows), 16)
         for path in workflows:
             with self.subTest(workflow=path.name):
                 check_family_workflow(path)
