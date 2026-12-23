@@ -6,6 +6,7 @@
 
 - Исправлено переполнение FP16 в MiniMax H3 с упакованными весами. В режиме FP16 Safe значения остаются в FP32 до защитного масштабирования. Автор [issue #1](https://github.com/Anvilstation/ComfyUI-PowerShard/issues/1#issuecomment-7037182371) подтвердил корректное видео на V100 при 320×320, 22 кадрах и 8 шагах.
 - Исправлено падение при обработке H3 MLP по частям с упакованными весами.
+- int8 ConvRot: слитное Triton-деквантование и слитная FP16-safe активация/эпилог `QuantLinear`; 1024², 6 шагов — 6.92 → 4.23 c, результат побитово совпадает.
 
 ### English
 
@@ -29,6 +30,7 @@
 - `/dsh/keep` plus per-role release keeps resident TE/DiT/VAE in memory between prompts.
 - H3 fl2va: DiT int8 weights use the scaled FP16 GEMM (convrot rotation on activations), and the FP16-safe `QuantLinear` branch takes the same path, so the TE can stay resident: 960×544, 124 frames, 20 steps — 369.3 → 270.2 s.
 - H3 RoPE: the pair rotation is computed elementwise instead of stack + broadcast matmul + cat; 960×544 video — 270.2 → 228.2 s, bit-identical output.
+- int8 ConvRot: fused Triton dequantization and fused FP16-safe activation/epilogue in `QuantLinear`; 1024², 6 steps — 6.92 → 4.23 s, bit-identical output.
 
 
 ## 0.6.0

@@ -23,6 +23,8 @@ import warnings
 import torch
 from torch import nn
 from torch.nn import functional as F
+from .fused_dequant import dequantize_int8_fp16
+from .fused_safe import fused_safe_linear
 
 ALIGN = 16
 # Доп. тензоры модуля из файла (ModelOpt/AWQ): pre_quant_scale умножает вход, input_scale — статический
@@ -240,14 +242,13 @@ class QuantLinear(nn.Module):
             group = int(getattr(params, "convrot_groupsize", 0) or 0) if params is not None else 0
             if (getattr(params, "convrot", False) and qdata is not None and group
                     and rows.shape[-1] % group == 0):
-                from comfy_kitchen.backends.eager.quantization import dequantize_int8_simple
-                _w = dequantize_int8_simple(qdata, params.scale).to(torch.float16)
+                _w = dequantize_int8_fp16(qdata, params.scale)
                 _rows = _ps_rot_act(rows, group)
                 bound = self._ps_bound16
                 if bound is None:
                     bound = _w.float().abs().sum(dim=1).amax().reshape(1, 1)
                     self._ps_bound16 = bound
-                out = safe_linear(_rows, _w, bias, (1.0, bound))
+                out = fused_safe_linear(_rows, _w, bias, bound)
             else:
                 out = safe_linear(rows, qt.dequantize().to(dtype), bias, None)
         elif out is None and dtype == torch.float32:
@@ -259,8 +260,7 @@ class QuantLinear(nn.Module):
             if getattr(params, "convrot", False) and qdata is not None and group:
                 if rows.shape[-1] % group == 0:
                     # Skip un-rotating the weights: dequantize in the rotated basis and rotate activations.
-                    from comfy_kitchen.backends.eager.quantization import dequantize_int8_simple
-                    _w = dequantize_int8_simple(qdata, params.scale).to(torch.float16)
+                    _w = dequantize_int8_fp16(qdata, params.scale)
                     _rows = _ps_rot_act(rows, group)
             if _w is None:
                 _w = qt.dequantize().to(torch.float16)
@@ -268,7 +268,7 @@ class QuantLinear(nn.Module):
             if bound is None:
                 bound = _w.float().abs().sum(dim=1).amax().reshape(1, 1)
                 self._ps_bound16 = bound
-            out = safe_linear(_rows, _w, bias, (1.0, bound))
+            out = fused_safe_linear(_rows, _w, bias, bound)
         elif out is None:
             out = F.linear(rows, qt.dequantize().to(dtype), bias)
         out = out.reshape(shape[:-1] + (self.out_features,))
