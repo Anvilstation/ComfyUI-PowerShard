@@ -111,11 +111,6 @@ def rope_split_half(q, table):
 def attention_forward(self, x, rope_freqs=None, transformer_options=None):
     n = x.shape[0]
     q, k, v = self.qkv_proj(x).split(self.heads*self.head_dim, dim=-1)
-    q = self.q_norm(q.reshape(n, self.heads, self.head_dim))
-    k = self.k_norm(k.reshape(n, self.heads, self.head_dim))
-    v = v.reshape(n, self.heads, self.head_dim)
-    if rope_freqs is not None:
-        q, k = rope_split_half(q, rope_freqs), rope_split_half(k, rope_freqs)
     safe = getattr(self.qkv_proj, "_ps_safe", False)
     state = getattr(self, "_ps_sequence", None)
     sequence = state is not None and state.get("enabled", False)
@@ -123,6 +118,23 @@ def attention_forward(self, x, rope_freqs=None, transformer_options=None):
     comm_dtype = None
     from .attention_contract import AttentionOptions
     scale, restore_v = self.head_dim**-.5, 1.
+    qk_pre_scaled = False
+    fused_qk = (safe and self._ps_attention.effective != "math"
+                and rope_freqs is not None and self.head_dim == 128
+                and q.shape[1] == self.heads * self.head_dim)
+    if fused_qk:
+        from .fused_attention import fused_qk_norm_rope_scale
+        sq, sk = self._ps_qk_scales
+        q, k = fused_qk_norm_rope_scale(
+            q, k, self.q_norm.weight, self.k_norm.weight, rope_freqs,
+            self.q_norm.eps, sq, sk)
+        qk_pre_scaled = True
+    else:
+        q = self.q_norm(q.reshape(n, self.heads, self.head_dim))
+        k = self.k_norm(k.reshape(n, self.heads, self.head_dim))
+        if rope_freqs is not None:
+            q, k = rope_split_half(q, rope_freqs), rope_split_half(k, rope_freqs)
+    v = v.reshape(n, self.heads, self.head_dim)
     scaled_wire = (sequence and safe and self._ps_attention.effective != "math"
                    and state["comm_dtype"] == "fp16")
     if scaled_wire:
@@ -131,7 +143,8 @@ def attention_forward(self, x, rope_freqs=None, transformer_options=None):
         # same scale, including uneven/padded head shards. Raw large FP32 V
         # is never blindly cast to half. Final residual gather stays FP32.
         sq, sk = self._ps_qk_scales
-        q, k = (q.float()/sq).half(), (k.float()/sk).half()
+        if not qk_pre_scaled:
+            q, k = (q.float()/sq).half(), (k.float()/sk).half()
         from .fp16_safe import power2_scale
         maximum = v.float().abs().amax()
         with region("sequence_V_scale_MAX"):
@@ -162,7 +175,12 @@ def attention_forward(self, x, rope_freqs=None, transformer_options=None):
         state["effective_comm_dtype"] = str(k.dtype)
     if safe and self._ps_attention.effective != "math" and not scaled_wire:
         sq, sk = self._ps_qk_scales
-        q, k = (q.float()/sq).half(), (k.float()/sk).half()
+        if not qk_pre_scaled:
+            q, k = (q.float()/sq).half(), (k.float()/sk).half()
+        else:
+            # Ulysses pack promotes mixed Q/K(f16)+V(f32) to one buffer;
+            # stack() upcasts pre-scaled Q/K back to FP32, so restore them.
+            q, k = q.half(), k.half()
         from .fp16_safe import power2_scale
         restore_v = power2_scale(v.float().abs().amax()/16384.)
         v = (v.float()/restore_v).half()
