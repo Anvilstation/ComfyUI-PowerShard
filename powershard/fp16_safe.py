@@ -211,6 +211,13 @@ def wrap_safe_block(block, chunk_tokens, policy=None):
     block.mlp.forward = types.MethodType(chunked_mlp_forward, block.mlp)
 
 
+def install_fused_dit(net):
+    from .fused_dit import fused_dit_block_forward
+    for block in net.blocks:
+        if hasattr(block, "adaln_proj") and hasattr(block, "_ps_native_forward"):
+            block._ps_native_forward = types.MethodType(fused_dit_block_forward, block)
+
+
 def apply_fp16_safe(net, policy):
     from .source_guard import check_h3_instance
     check_h3_instance(net)
@@ -230,6 +237,7 @@ def apply_fp16_safe(net, policy):
         net.dtype = torch.float32
         for block in list(net.blocks) + list(net.token_refiner.blocks):
             wrap_safe_block(block, policy.mlp_chunk_tokens, policy)
+        install_fused_dit(net)
         net.condition_proj._ps_fp32 = True
     else:
         # Chunking is independent of the numerical patch, including mode=off.

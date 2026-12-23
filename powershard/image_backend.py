@@ -31,6 +31,21 @@ class ImageEntrypoint(nn.Module):
         self.network = network
 
     def forward(self, command, args, kwargs, call=None):
+        if getattr(self.network, "_ps_safe_active", False):
+            if command == "forward":
+                args = list(args)
+                if args and torch.is_tensor(args[0]):
+                    args[0] = args[0].float()
+                if len(args) > 2 and torch.is_tensor(args[2]):
+                    args[2] = args[2].float()
+                elif "context" in kwargs and torch.is_tensor(kwargs["context"]):
+                    kwargs = dict(kwargs)
+                    kwargs["context"] = kwargs["context"].float()
+            elif command == "method":
+                args = tuple(arg.float() if torch.is_tensor(arg) and arg.is_floating_point() else arg
+                             for arg in args)
+                kwargs = {key: (value.float() if torch.is_tensor(value) and value.is_floating_point() else value)
+                          for key, value in kwargs.items()}
         if command == "forward":
             return call(*args, **kwargs) if call is not None else self.network(*args, **kwargs)
         if command == "method":
@@ -39,7 +54,7 @@ class ImageEntrypoint(nn.Module):
         raise ValueError(f"Image worker: неизвестная команда {command}")
 
 
-def build_native(path, storage, compute, device="meta"):
+def build_native(path, storage, compute, device="meta", safe_ops=False):
     """(BaseModel на meta, model_config, meta state dict, identities, header, prefix)."""
     import comfy.model_detection
     import comfy.utils
@@ -62,7 +77,11 @@ def build_native(path, storage, compute, device="meta"):
     model_config.set_inference_dtype(storage, None if compute == storage else compute)
     if device == "meta":
         import comfy.ops
-        model_config.custom_operations = comfy.ops.manual_cast
+        if safe_ops and compute == torch.float16 and type(model_config).__name__ == "MiniMaxH3Image":
+            from .operations import Operations
+            model_config.custom_operations = Operations
+        else:
+            model_config.custom_operations = comfy.ops.manual_cast
     # SD2.x: model_type читает значения одного bias (v-prediction) — его нужен настоящий тензор.
     probe = "output_blocks.11.1.transformer_blocks.0.norm1.bias"
     if probe in sd and sd[probe].device.type == "meta":
@@ -173,9 +192,18 @@ def image_units(network):
 def load_image_local(root, mapping, path, header, device, rank, world, cpu_offload, managed_pool, computed, lora=None):
     """Локальные строки Shard(0); любой формат файла -> dtype параметра; LoRA сливается в FP32 до записи."""
     from safetensors import safe_open
+    import torch.distributed as dist
     from torch.distributed.tensor import DTensor
     from .config import shard_bounds
     from .native_te import SCALE_SUFFIXES
+    from .operations import Linear, checkpoint_row_bounds, matmul_constants
+    from .wan_backend import device_row_bounds
+    bounded = {}
+    for module_name, module in root.named_modules():
+        if (isinstance(module, Linear) and getattr(module, "_ps_safe", False)
+                and not getattr(module, "_ps_fp32", False) and module.weight.dtype == torch.float16):
+            bounded[(module_name + ".weight") if module_name else "weight"] = module
+    row_bounds = {}
     with managed_pool.scope() if managed_pool else nullcontext():
         root.to_empty(device=torch.device("cpu") if cpu_offload else device)
     work = device if device.type == "cuda" else torch.device("cpu")
@@ -243,6 +271,13 @@ def load_image_local(root, mapping, path, header, device, rank, world, cpu_offlo
                 delta = lora.delta(pname, a, b, list(param.shape), device=piece.device)
                 piece = piece.float() + delta
                 timing["lora_s"] += tick() - started
+            if name in bounded:
+                if piece.numel() == 0:
+                    row_bounds[name] = (0.0, 0.0)
+                elif piece.device.type == "cpu":
+                    row_bounds[name] = checkpoint_row_bounds(piece.to(torch.float16))
+                else:
+                    row_bounds[name] = device_row_bounds(piece)
             if piece.is_floating_point():
                 check = piece.float()
                 if not torch.isfinite(check).all():
@@ -270,6 +305,19 @@ def load_image_local(root, mapping, path, header, device, rank, world, cpu_offlo
             else:
                 target.copy_(handle.get_tensor(key).to(dtype=buf.dtype))
             root.get_submodule(parent)._buffers[leaf] = target
+    if row_bounds:
+        for name in bounded:
+            row_bounds.setdefault(name, (0.0, 0.0))
+        names = sorted(row_bounds)
+        values = [value for name in names for value in row_bounds[name]]
+        maxima = torch.tensor(values, dtype=torch.float64, device=device)
+        if world > 1:
+            dist.all_reduce(maxima, op=dist.ReduceOp.MAX)
+        values = maxima.cpu().tolist()
+        for index, name in enumerate(names):
+            module = bounded[name]
+            module._ps_weight_bounds = matmul_constants(values[2 * index], values[2 * index + 1],
+                                                        module.in_features)
     if managed_pool is not None:
         managed_pool.assert_parameters(root)
     if evidence:
@@ -293,16 +341,20 @@ class ImageBackend:
         self.compute = DTYPES[opts.get("compute", "fp16")]
         self.parallel = opts.get("parallel", "auto")
         weight_format, compute_mode = opts.get("weight_format", "dequantize"), opts.get("compute_mode", "auto")
-        model, model_config, sd, identities, header, prefix = build_native(self.path, self.storage, self.compute)
+        model, model_config, sd, identities, header, prefix = build_native(
+            self.path, self.storage, self.compute, safe_ops=self.compute == torch.float16)
         self.family = type(model).__name__
         network = model.diffusion_model
         mapping = map_parameters(model, sd, identities)
+        self.safe_h3_image = type(network).__name__ == "MiniMaxH3ImageModel" and self.compute == torch.float16
         # Все параметры — в dtype хранения (FSDP группа однородна; manual_cast приводит к dtype вычисления).
         for module in network.modules():
             for leaf, p in list(module._parameters.items()):
                 if p is None:
                     continue
                 dtype = self.storage if p.is_floating_point() else p.dtype
+                if self.safe_h3_image and p.dtype == torch.float32:
+                    dtype = torch.float32
                 module._parameters[leaf] = nn.Parameter(torch.empty(p.shape, dtype=dtype, device="meta"),
                                                         requires_grad=False)
         computed = {}
@@ -335,8 +387,21 @@ class ImageBackend:
         root.eval().requires_grad_(False)
         self.world, self.rank = dist.get_world_size(), dist.get_rank()
         self.parallel_ctx = ParallelContext(self.world, self.rank)
-        self.sequence_families = install_h3_image_sequence(
-            network, self.config, install(network, self.parallel_ctx))
+        if self.safe_h3_image:
+            from types import SimpleNamespace
+            from .attention import configure_safe_qk, install_attention, install_sequence
+            from .fp16_safe import apply_fp16_safe
+            from .patch_config import H3PatchConfig
+            families = install(network, self.parallel_ctx)
+            if families:
+                raise ValueError(f"Image-модель {self.family}: неожиданные sequence families {families}")
+            install_attention(network, self.config)
+            configure_safe_qk(network, SimpleNamespace(path=self.path))
+            self.fp16_tracker = apply_fp16_safe(network, H3PatchConfig(enabled=True))
+            self.sequence_families = ["minimax_h3_image"]
+        else:
+            self.sequence_families = install_h3_image_sequence(
+                network, self.config, install(network, self.parallel_ctx))
         units, chain = image_units(network)
         install_block_hooks(chain or units)
         from .quant_linear import install_quant_linears
@@ -351,6 +416,8 @@ class ImageBackend:
             network, None, weight_format, compute_mode, None if weight_format == "as_file" else (scope or None),
             self.compute, device, open_file=lambda table, key: safe_open(self.path, framework="pt", device="cpu"),
             name_map=name_map)
+        if self.safe_h3_image:
+            install_sequence(network, self.config)
         units, chain = image_units(network)
         mesh = init_device_mesh(device.type, (self.world,), mesh_dim_names=("shard",))
         self.units = wrap_fsdp_units(root, units, chain, mesh, config)
@@ -394,9 +461,10 @@ class ImageBackend:
         return value
 
     def _cast(self, value):
-        if isinstance(value, torch.Tensor) and value.is_floating_point() and value.dtype != self.compute \
+        target = torch.float32 if self.safe_h3_image else self.compute
+        if isinstance(value, torch.Tensor) and value.is_floating_point() and value.dtype != target \
                 and value.dtype in (torch.float16, torch.bfloat16, torch.float32):
-            return value.to(self.compute)
+            return value.to(target)
         if isinstance(value, dict):
             return {k: self._cast(v) for k, v in value.items()}
         if isinstance(value, (list, tuple)):
@@ -411,6 +479,8 @@ class ImageBackend:
             torch.cuda.reset_peak_memory_stats(self.device)
         args, kwargs = self._resolve(list(args)), self._resolve(dict(kwargs))
         stats = {}
+        if self.safe_h3_image:
+            self.fp16_tracker.begin(self.device)
         with torch.inference_mode(False), torch.no_grad():
             try:
                 if command == "forward":
@@ -444,6 +514,8 @@ class ImageBackend:
                 for unit in self.units:
                     unit.reshard()
         sync(self.device)
+        if self.safe_h3_image:
+            self.fp16_tracker.finish(result)
 
         def to_cpu(x):
             if isinstance(x, torch.Tensor):
@@ -455,8 +527,10 @@ class ImageBackend:
             return x
         if command == "forward":
             if not torch.isfinite(result).all():
-                raise FloatingPointError(f"Image-модель ({self.family}) выдала NaN/Inf в {str(self.compute)}: для "
-                                         "bf16-моделей на V100 выберите weight_dtype=auto (вычисление FP32)")
+                hint = ("FP16 Safe не поймал non-finite"
+                        if self.safe_h3_image else
+                        "для bf16-моделей на V100 выберите weight_dtype=auto (вычисление FP32)")
+                raise FloatingPointError(f"Image-модель ({self.family}) выдала NaN/Inf в {str(self.compute)}: {hint}")
             result = result.float().cpu() if self.rank == 0 else result[:0].float().cpu()
         else:
             result = to_cpu(result)

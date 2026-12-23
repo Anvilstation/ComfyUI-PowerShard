@@ -24,7 +24,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from .fused_dequant import dequantize_int8_fp16
-from .fused_safe import fused_safe_linear
+from .fused_safe import fused_rot_safe_linear, fused_safe_linear
 
 ALIGN = 16
 # Доп. тензоры модуля из файла (ModelOpt/AWQ): pre_quant_scale умножает вход, input_scale — статический
@@ -243,12 +243,18 @@ class QuantLinear(nn.Module):
             if (getattr(params, "convrot", False) and qdata is not None and group
                     and rows.shape[-1] % group == 0):
                 _w = dequantize_int8_fp16(qdata, params.scale)
-                _rows = _ps_rot_act(rows, group)
                 bound = self._ps_bound16
                 if bound is None:
                     bound = _w.float().abs().sum(dim=1).amax().reshape(1, 1)
                     self._ps_bound16 = bound
-                out = fused_safe_linear(_rows, _w, bias, bound)
+                if group == 256 and rows.is_cuda:
+                    out = fused_rot_safe_linear(rows, _w, bias, bound, group)
+                else:
+                    _rows = _ps_rot_act(rows, group)
+                    if rows.is_cuda:
+                        out = fused_safe_linear(_rows, _w, bias, bound)
+                    else:
+                        out = safe_linear(_rows, _w, bias, (1.0, bound))
             else:
                 out = safe_linear(rows, qt.dequantize().to(dtype), bias, None)
         elif out is None and dtype == torch.float32:
@@ -268,7 +274,10 @@ class QuantLinear(nn.Module):
             if bound is None:
                 bound = _w.float().abs().sum(dim=1).amax().reshape(1, 1)
                 self._ps_bound16 = bound
-            out = fused_safe_linear(_rows, _w, bias, bound)
+            if _rows.is_cuda:
+                out = fused_safe_linear(_rows, _w, bias, bound)
+            else:
+                out = safe_linear(_rows, _w, bias, (1.0, bound))
         elif out is None:
             out = F.linear(rows, qt.dequantize().to(dtype), bias)
         out = out.reshape(shape[:-1] + (self.out_features,))

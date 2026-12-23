@@ -27,6 +27,12 @@ def matmul_constants(maximum, row_sum, in_features):
 
 
 class Linear(nn.Linear):
+    comfy_cast_weights = False
+    comfy_force_forward = False
+    weight_function = []
+    bias_function = []
+    _combined_linear = None
+
     def reset_parameters(self):
         pass  # Только checkpoint loader; создание исключительно на meta.
 
