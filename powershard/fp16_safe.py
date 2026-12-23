@@ -43,6 +43,25 @@ def prepared_matmul(a, prepared):
     return torch.matmul((af / sa).half(), bh).float() * sa * sb
 
 
+def prepared_matmul_pre_scale(xf, max_a, prepared, out_scale):
+    """Same as prepared_matmul_pre, but the per-output-row weight scale is applied after the GEMM."""
+    bh, sb, bound_b = prepared
+    sa = power2_scale(torch.maximum(max_a / 16384., max_a * bound_b / 16384.))
+    ah = (xf / sa).half()
+    scale = sa * sb if out_scale is None else sa * sb * out_scale
+    return torch.matmul(ah, bh).float() * scale
+
+
+def safe_linear_pre_scale(x, max_a, weight, bias=None, constants=None, out_scale=None):
+    vector = x.ndim == 1
+    a = x.unsqueeze(0) if vector else x
+    m = max_a.unsqueeze(0) if vector else max_a
+    out = prepared_matmul_pre_scale(a, m, prepare_matmul(weight.transpose(-1, -2), constants), out_scale)
+    if vector:
+        out = out.squeeze(0)
+    return out if bias is None else out + bias.float()
+
+
 def scaled_matmul(a, b):
     """A[...,M,K] @ B[...,K,N] через half GEMM, FP32 output и компенсацию.
 
@@ -192,6 +211,13 @@ def wrap_safe_block(block, chunk_tokens, policy=None):
     block.mlp.forward = types.MethodType(chunked_mlp_forward, block.mlp)
 
 
+def install_fused_dit(net):
+    from .fused_dit import fused_dit_block_forward
+    for block in net.blocks:
+        if hasattr(block, "adaln_proj") and hasattr(block, "_ps_native_forward"):
+            block._ps_native_forward = types.MethodType(fused_dit_block_forward, block)
+
+
 def apply_fp16_safe(net, policy):
     from .source_guard import check_h3_instance
     check_h3_instance(net)
@@ -211,6 +237,7 @@ def apply_fp16_safe(net, policy):
         net.dtype = torch.float32
         for block in list(net.blocks) + list(net.token_refiner.blocks):
             wrap_safe_block(block, policy.mlp_chunk_tokens, policy)
+        install_fused_dit(net)
         net.condition_proj._ps_fp32 = True
     else:
         # Chunking is independent of the numerical patch, including mode=off.

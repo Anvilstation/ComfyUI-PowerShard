@@ -23,6 +23,8 @@ import warnings
 import torch
 from torch import nn
 from torch.nn import functional as F
+from .fused_dequant import dequantize_int8_fp16
+from .fused_safe import fused_rot_safe_linear, fused_safe_linear
 
 ALIGN = 16
 # Доп. тензоры модуля из файла (ModelOpt/AWQ): pre_quant_scale умножает вход, input_scale — статический
@@ -160,6 +162,20 @@ def requantize_like(template, weight, fmt):
 
 
 # ------------------------------------------------------------------ module
+_PS_HAD = {}
+
+
+def _ps_rot_act(x, group):
+    """Rotate activations into the convrot basis (the stored weights are already rotated)."""
+    h = _PS_HAD.get(group)
+    if h is None:
+        from comfy_kitchen.tensor.int8_utils import _build_hadamard
+        h = _build_hadamard(group, device=x.device, dtype=torch.float32)
+        _PS_HAD[group] = h
+    k = x.shape[-1]
+    return (x.float().reshape(-1, k // group, group) @ h).reshape(x.shape)
+
+
 class QuantLinear(nn.Module):
     """Linear, чьи веса хранятся одним байтовым вектором QuantizedTensor (FSDP Shard(0) по байтам)."""
 
@@ -173,6 +189,7 @@ class QuantLinear(nn.Module):
         self._ps_native = native
         self._ps_follow_input = follow_input
         self._ps_full_precision = full_precision  # comfy_quant full_precision_matrix_mult: только dequantize
+        self._ps_bound16 = None
         for attr in ("_ps_tracker", "_ps_finite_slot", "_ps_safe", "_ps_fp32"):
             if hasattr(src, attr):
                 setattr(self, attr, getattr(src, attr))
@@ -220,7 +237,47 @@ class QuantLinear(nn.Module):
                 out = None
         if out is None and safe:
             from .fp16_safe import safe_linear
-            out = safe_linear(rows, qt.dequantize().to(dtype), bias, None)
+            params = getattr(qt, "_params", None)
+            qdata = getattr(qt, "_qdata", None)
+            group = int(getattr(params, "convrot_groupsize", 0) or 0) if params is not None else 0
+            if (getattr(params, "convrot", False) and qdata is not None and group
+                    and rows.shape[-1] % group == 0):
+                _w = dequantize_int8_fp16(qdata, params.scale)
+                bound = self._ps_bound16
+                if bound is None:
+                    bound = _w.float().abs().sum(dim=1).amax().reshape(1, 1)
+                    self._ps_bound16 = bound
+                if group == 256 and rows.is_cuda:
+                    out = fused_rot_safe_linear(rows, _w, bias, bound, group)
+                else:
+                    _rows = _ps_rot_act(rows, group)
+                    if rows.is_cuda:
+                        out = fused_safe_linear(_rows, _w, bias, bound)
+                    else:
+                        out = safe_linear(_rows, _w, bias, (1.0, bound))
+            else:
+                out = safe_linear(rows, qt.dequantize().to(dtype), bias, None)
+        elif out is None and dtype == torch.float32:
+            from .fp16_safe import safe_linear
+            _rows, _w = rows, None
+            params = getattr(qt, "_params", None)
+            qdata = getattr(qt, "_qdata", None)
+            group = int(getattr(params, "convrot_groupsize", 0) or 0) if params is not None else 0
+            if getattr(params, "convrot", False) and qdata is not None and group:
+                if rows.shape[-1] % group == 0:
+                    # Skip un-rotating the weights: dequantize in the rotated basis and rotate activations.
+                    _w = dequantize_int8_fp16(qdata, params.scale)
+                    _rows = _ps_rot_act(rows, group)
+            if _w is None:
+                _w = qt.dequantize().to(torch.float16)
+            bound = self._ps_bound16
+            if bound is None:
+                bound = _w.float().abs().sum(dim=1).amax().reshape(1, 1)
+                self._ps_bound16 = bound
+            if _rows.is_cuda:
+                out = fused_safe_linear(_rows, _w, bias, bound)
+            else:
+                out = safe_linear(_rows, _w, bias, (1.0, bound))
         elif out is None:
             out = F.linear(rows, qt.dequantize().to(dtype), bias)
         out = out.reshape(shape[:-1] + (self.out_features,))

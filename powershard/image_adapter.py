@@ -342,7 +342,8 @@ def load_image(path, config, parallel="auto", weights=None, loras=(), report_dir
     parameters = sum(p.numel() for p in model.diffusion_model.parameters())
     meta_network = model.diffusion_model
     model.__class__ = remote_class(type(model))
-    model.diffusion_model = ImageProxy(None, meta_network, DTYPES[compute])
+    safe_h3_fp16 = compute == "fp16" and type(meta_network).__name__ == "MiniMaxH3ImageModel"
+    model.diffusion_model = ImageProxy(None, meta_network, torch.float32 if safe_h3_fp16 else DTYPES[compute])
     model.eval().requires_grad_(False)
     loras = [dict(path=str(l.path), strength=float(l.strength)) for l in loras or ()]
     comfy_path = Path(comfy.model_management.__file__).resolve().parents[1]

@@ -48,7 +48,9 @@ class QwenProxy(torch.nn.Module):
             result=self.session.call("encode",(tokens,),dict(clip_options=options),
                 cancel=comfy.model_management.throw_exception_if_processing_interrupted)
             self.cache.put(key,result)
-        if self.options.idle_policy=="release":self.session.close()
+        policy=self.options.idle_policy
+        if policy=="release":self.session.close()
+        elif policy=="keep":pass  # DSH: keep means stay resident on GPU; park only on explicit idle
         else:self.session.idle()
         self.last_encoding=dict(cache_hit=hit,encoding_wall_s=time.perf_counter()-start,cache=self.cache.report(),
                                 conditioning_hash=key,idle_policy=self.options.idle_policy)
